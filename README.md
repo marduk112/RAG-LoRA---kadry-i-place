@@ -31,19 +31,20 @@ Dwa mechanizmy; tylko pierwszy jest niezbędny:
    RRF (sekcja "Wyszukiwanie" niżej). Najtrafniejsze fragmenty
    trafiają jako kontekst do modelu. To źródło **faktów** — aktualnych,
    źródłowych tekstów przepisów.
-2. **LoRA fine-tuning (opcjonalny — pierwotny pomysł projektu)** — model
-   **Bielik** (polski LLM od SpeakLeash; wariant **11B-v3.0-Instruct**,
-   dostępny też szybszy **4.5B-v3.0-Instruct**) doduczony na przykładach
-   pytanie/odpowiedź z tej dziedziny, żeby nauczyć go **stylu**: zwięzłe
-   odpowiedzi z cytowaniem artykułu i przyznawanie się do niewiedzy
-   zamiast zgadywania. **Późniejsze pomiary nie potwierdziły, że to
+2. **LoRA fine-tuning (opcjonalny — pierwotny pomysł projektu, domyślnie
+   wyłączony)** — odpowiedzi generuje domyślnie **Bielik 11B v3.1 Instruct**
+   (polski LLM od SpeakLeash, 8-bit) bez adaptera. Wcześniej adaptery do
+   **11B-v3.0** i **4.5B-v3.0** doduczono na przykładach pytanie/odpowiedź z tej
+   dziedziny, żeby nauczyć model **stylu**: zwięzłe odpowiedzi z cytowaniem
+   artykułu i przyznawanie się do niewiedzy zamiast zgadywania.
+   **Późniejsze pomiary nie potwierdziły, że to
    daje zysk:** w projekcie następcy adapter dla Bielika v3.1 nie
    poprawił jakości względem samego modelu z RAG (22 wygrane adaptera,
    18 bazy, 29 remisów na 76 pytaniach kadrowych, różnica nieistotna
    statystycznie), a w trzech innych dziedzinach adaptery nie różniły się od
    Bielika v3.1 bez adaptera (patrz "Co zmierzono, a czego nie"). Przepis na
    trening zostaje w repo (kroki 3–4 niżej), ale nie jest potrzebny:
-   wystarczy `chat.py --no-adapter` albo `chat_lmstudio.py`.
+   wystarczy domyślne `chat.py` albo `chat_lmstudio.py`.
 
 **Dlaczego RAG, a nie samo dostrajanie?** Testy pokazały, że
 sam doduczony model (bez kontekstu RAG) nie jest wystarczająco
@@ -57,7 +58,7 @@ Jak działa cały pipeline w prostych słowach opisuje
 w projekcie następcy.
 
 **Bielik czy Qwen?** Domyślnie to repo działa z **Bielikiem** (polski model, znacznie lżejszy: według
-pomiarów w tym README ok. 8–11 GB pamięci dla wariantu 11B i ok. 5 GB dla 4.5B). **Qwen3.8-27B jest większą, bardziej wymagającą alternatywą**
+pomiarów w tym README ok. 13–16 GB pamięci dla domyślnego 11B v3.1 8-bit i ok. 5 GB dla 4.5B). **Qwen3.8-27B jest większą, bardziej wymagającą alternatywą**
 i daje lepsze odpowiedzi: w projekcie następcy (te same konteksty RAG, 76 pytań kadrowych) wypadł wyraźnie
 lepiej niż Bielik v3.0 — 65 wygranych, 7 remisów, 0 wygranych Bielika; Bielik miał poważne błędy w 40 z 76
 odpowiedzi, Qwen w 0. To pomiar okiem modelu-sędziego (sędzią był sam Qwen), z ręcznym sprawdzeniem próbki,
@@ -131,18 +132,18 @@ Reszta projektu (`download_acts.py`, `build_rag_index.py`, `rag_search.py`,
 gdzie działa Python 3.12, niezależnie od wybranego wariantu czatu.
 
 **Szacunkowe minimum RAM (MLX):** nie testowane na maszynie z mniejszą
-ilością pamięci niż 64GB, ale sądząc po zmierzonym `Peak memory` z
-`mlx_lm` (patrz PROGRESS.md) -- ok. 5GB dla wariantu 4.5B, 8-11GB dla
-11B (zależnie od długości kontekstu RAG) -- **16GB powinno spokojnie
-wystarczyć na wariant 4.5B**, dla 11B bezpieczniej mieć więcej zapasu
-(np. 32GB), zwłaszcza przy fine-tuningu LoRA, gdzie zużycie jest
-wyższe niż przy samym czacie.
+ilością pamięci niż 64GB. Zmierzony szczyt pamięci MLX: ok. 5GB dla 4.5B
+4-bit, ok. 8-11GB dla 11B v3.0 4-bit, **ok. 13-16GB dla domyślnego 11B v3.1
+8-bit** (Krok 36; zależnie od długości kontekstu RAG), a do tego dochodzą
+modele embeddingów i rerankera. Dla domyślnego modelu licz na 32GB; przy 16GB
+użyj wariantu 4.5B (`--model`, patrz "Użycie").
 
 Konto Hugging Face z zaakceptowaną licencją modelu (dotyczy wariantów
 MLX i CUDA -- oba warianty modelu są *gated*, licencję trzeba
 zaakceptować osobno dla każdego z nich na stronie repo na HF, zanim
 `hf download`/`mlx_lm.convert`/`transformers` zadziała):
-- [`speakleash/Bielik-11B-v3.0-Instruct`](https://huggingface.co/speakleash/Bielik-11B-v3.0-Instruct) (domyślny)
+- [`speakleash/Bielik-11B-v3.1-Instruct`](https://huggingface.co/speakleash/Bielik-11B-v3.1-Instruct) (domyślny w `chat.py`)
+- [`speakleash/Bielik-11B-v3.0-Instruct`](https://huggingface.co/speakleash/Bielik-11B-v3.0-Instruct) (domyślny w `chat_cuda.py`; potrzebny też do adapterów)
 - [`speakleash/Bielik-4.5B-v3.0-Instruct`](https://huggingface.co/speakleash/Bielik-4.5B-v3.0-Instruct) (szybszy wariant, opcjonalny)
 
 ## Instalacja
@@ -203,15 +204,23 @@ je i użyj `scripts/train_lora_cuda.py` zamiast `mlx_lm.convert`/
 
 .venv/bin/python scripts/build_rag_index.py --include-history
 
-# 3. [macOS/MLX] Pobranie i konwersja Bielika do MLX (kwantyzacja 4-bit) -> models/
+# 3. [macOS/MLX] Pobranie i konwersja Bielika do MLX -> models/
+# Domyślny model chat.py: v3.1, 8-bit (ok. 11 GB na dysku)
+.venv/bin/hf download speakleash/Bielik-11B-v3.1-Instruct  # najpierw pełny snapshot, patrz uwaga niżej
+.venv/bin/mlx_lm.convert \
+  --hf-path speakleash/Bielik-11B-v3.1-Instruct \
+  --mlx-path models/Bielik-11B-v3.1-Instruct-mlx-8bit \
+  -q --q-bits 8
+
+# 3b. [opcjonalnie] v3.0, 4-bit -- tylko do adapterów LoRA (krok 4)
 # (dla wariantu 4.5B podmień hf-path/mlx-path na Bielik-4.5B-v3.0-Instruct)
-.venv/bin/hf download speakleash/Bielik-11B-v3.0-Instruct  # najpierw pełny snapshot, patrz uwaga niżej
+.venv/bin/hf download speakleash/Bielik-11B-v3.0-Instruct
 .venv/bin/mlx_lm.convert \
   --hf-path speakleash/Bielik-11B-v3.0-Instruct \
   --mlx-path models/Bielik-11B-v3.0-Instruct-mlx \
   -q
 
-# 4. [macOS/MLX] Fine-tuning LoRA na data/finetune/{train,valid}.jsonl -> adapters/
+# 4. [opcjonalnie, macOS/MLX] Fine-tuning LoRA na data/finetune/{train,valid}.jsonl -> adapters/
 .venv/bin/mlx_lm.lora \
   --model models/Bielik-11B-v3.0-Instruct-mlx \
   --train \
@@ -249,29 +258,33 @@ kroki 4b i 6.
 # Pojedyncze pytanie
 .venv/bin/python scripts/chat.py --prompt "Ile dni urlopu przysługuje po 10 latach pracy?"
 
-# Dla porównania: bez LoRA (sam bazowy model + RAG)
-.venv/bin/python scripts/chat.py --no-adapter
+# Dłuższe odpowiedzi (domyślny limit: 1000 tokenów)
+.venv/bin/python scripts/chat.py --max-tokens 1500
 
 # Jeszcze więcej fragmentów kontekstu niż domyślne 8 (np. przy pytaniach
 # o kwoty konkurujących z wieloma podobnymi artykułami, patrz niżej)
 .venv/bin/python scripts/chat.py --top-k 12
 
-# Szybszy wariant 4.5B zamiast domyślnego 11B
+# Lżejszy i szybszy wariant 4.5B (opcjonalnie z jego adapterem)
 .venv/bin/python scripts/chat.py \
   --model models/Bielik-4.5B-v3.0-Instruct-mlx \
   --adapter-path adapters/bielik-kadry-lora-v3-iter25
+
+# Dawna domyślna konfiguracja: 11B v3.0 + adapter
+.venv/bin/python scripts/chat.py \
+  --model models/Bielik-11B-v3.0-Instruct-mlx \
+  --adapter-path adapters/bielik11b-kadry-lora-hedge-iter50
 ```
 
-**4.5B vs 11B:** oba warianty są wytrenowane i dostępne. Domyślny jest
-**11B** kosztem szybkości (~26 tok/s vs ~50+ tok/s) i pamięci (~8.3GB
-vs ~4-5GB peak). Do kroku 6/16 4.5B potrafił przesłonić poprawny
-kontekst z RAG błędną liczbą z wag przy pytaniach z kilkoma blisko
-siebie leżącymi wartościami w tym samym akcie (np. PPK: 1,5% vs 2,5%) —
-**Krok 25 naprawił oba znane przypadki tego typu** kontrastującymi
-przykładami treningowymi, ale nie gwarantuje niezawodności na
-dowolnych, nieprzewidzianych kombinacjach takich pytań (patrz tam).
-Użyj `--model` + `--adapter-path` jak wyżej, żeby przełączyć się na
-szybszy 4.5B.
+**Adapter musi pasować do modelu:** adaptery z tego projektu były trenowane na
+Bieliku v3.0, więc `--adapter-path` zawsze podawaj razem z `--model`.
+
+**Który model:** domyślny jest **11B v3.1 8-bit bez adaptera** (od Kroku 36;
+w jednym sprawdzonym uruchomieniu ok. 19 tok/s i 13 GB szczytu). **4.5B** jest
+szybszy i lżejszy (ok. 4-5GB), ale potrafił przesłonić poprawny kontekst z RAG
+błędną liczbą z wag przy pytaniach z kilkoma blisko siebie leżącymi
+wartościami w tym samym akcie (np. PPK: 1,5% vs 2,5%) — Krok 25 naprawił oba
+znane przypadki adapterem, bez gwarancji dla innych (patrz tam).
 
 **Kontekst rozmowy:** tryb interaktywny (we wszystkich trzech
 wariantach — `chat.py`, `chat_lmstudio.py`, `chat_cuda.py`) pamięta
@@ -381,11 +394,10 @@ skrypt daje dokładnie ten sam RAG i ten sam prompt systemowy co
 Bez `--model` skrypt sam wypisze listę załadowanych w LM Studio modeli
 i użyje pierwszego z nich.
 
-**Różnica względem `chat.py`:** ten wariant **nie korzysta z naszego
-douczonego LoRA** — adaptery w `adapters/` są w formacie MLX i nie da
-się ich doczepić do modelu GGUF załadowanego w LM Studio. Dostajesz
-sam RAG (7 ustaw) + Twój model z LM Studio, bez wyuczonego stylu/
-kalibracji z kroku 4b–4c. W testach samo grounding przez RAG
+**Różnica względem `chat.py`:** adaptery LoRA z `adapters/`
+**nie działają tutaj** — są w formacie MLX i nie da się ich doczepić do
+modelu GGUF załadowanego w LM Studio. Dostajesz sam RAG (7 ustaw) + Twój
+model z LM Studio. W testach samo grounding przez RAG
 wystarczyło jednak do trafnych, precyzyjnie cytowanych odpowiedzi
 (patrz PROGRESS.md, krok 7), a późniejsze pomiary nie wykazały, żeby
 adapter coś dodawał (patrz "Jak to działa" i "Co zmierzono, a czego nie").
@@ -579,6 +591,7 @@ modelu oceniał głównie inny model, nie prawnik ani kadrowa.
 |---|---|---|
 | Wyszukiwanie (reranker + RRF), 26 pytań kadrowych | top-1/3/8 = 20/26/26 po odświeżeniu bazy 2026-11-17 (Krok 32); w Kroku 28: 18/25/26, sam kosinus 17/22/25 | etykiety sprawdzone po treści artykułów, ale to wynik retrievalu, nie jakości odpowiedzi |
 | Pytania uzupełniające ("A po 15 latach?"), `chat_lmstudio.py` | właściwy artykuł w top-8: 14/14 (wcześniej 5/14) | 14 + 26 pytań, jeden model przepisujący |
+| Bielik v3.1 8-bit a v3.0 4-bit, oba bez adaptera (76 pytań kadrowych, limit 500 tokenów) | v3.1 lepszy 27, remis 21, v3.0 lepszy 21; poważne błędy 17 vs 25 | sędzia Qwen w jednej kolejności, 69 werdyktów; nie porównano wprost z dawną domyślną parą v3.0 + adapter |
 | Adapter LoRA a sam model z RAG (Bielik v3.1, 76 pytań kadrowych, sędzia Qwen w obu kolejnościach) | 22 : 18 na korzyść adaptera, 29 remisów, różnica nieistotna (p = 0,32) | sędzia = model, jedna dziedzina |
 | Adaptery produkcyjne a Bielik v3.1 bez adaptera (3 inne dziedziny, 70 pytań) | 18 : 20, bez różnicy | j.w. |
 | Qwen3.8-27B a Bielik v3.0 (76 pytań kadrowych) | 65 : 0 przy 7 remisach | sędzią był Qwen, odpowiedzi Qwena są 2,4 razy dłuższe |
@@ -586,9 +599,9 @@ modelu oceniał głównie inny model, nie prawnik ani kadrowa.
 | Qwen3.8-27B w `chat_lmstudio.py` tego repo, bateria 102 pytań (Krok 35; vLLM na RunPodzie) | 0 błędów; 26/26 pytań z etykietą: artykuł w kontekście i cytowany; 1 odpowiedź ucięta; 12/102 odpowiedzi cytują numer artykułu spoza kontekstu | brak oceny merytorycznej całości i sędziego, bez prawnika; nie LM Studio na Macu |
 | Poprawność merytoryczna odpowiedzi przez prawnika / kadrową | **nie wykonano** | to największa luka |
 
-Pełne opisy: Kroki 106, 113, 118, 121 i 122 w
+Pełne opisy: Kroki 106, 113, 114b, 118, 121 i 122 w
 [PROGRESS.md projektu następcy](https://github.com/marduk112/prawo-polskie-rag/blob/main/PROGRESS.md) oraz
-Kroki 28–35 w [PROGRESS.md](PROGRESS.md) tego repo.
+Kroki 28–36 w [PROGRESS.md](PROGRESS.md) tego repo.
 
 ## Zastrzeżenie prawne
 
@@ -632,8 +645,8 @@ Krótkie pytanie uzupełniające nie zawiera słów kluczowych, więc samo wyszu
 zmian, jeśli już jest samodzielne. Na 14 pytaniach uzupełniających właściwy artykuł jest w top-8 w 14/14 przypadków
 (poprzednio 5/14), po obcym wątku w środku rozmowy w 6/6 (poprzednio 3/6), a 26 pytań samodzielnych nie pogorszyło się.
 Przetestowane z Bielikiem v3.1 8-bit w LM Studio; wyłączane flagą `--no-rewrite-followups`. W `chat.py` (MLX) funkcja jest
-**opcjonalna** (`--rewrite-followups`, domyślnie wyłączona): domyślny Bielik v3.0 zamiast przepisywać pytanie odpowiadał na nie,
-a z Bielikiem v3.1 8-bit działa poprawnie (`--model models/Bielik-11B-v3.1-Instruct-mlx-8bit --no-adapter --rewrite-followups`).
+**opcjonalna** (`--rewrite-followups`, domyślnie wyłączona): działa z domyślnym Bielikiem v3.1 8-bit, a Bielik v3.0 zamiast
+przepisywać pytanie odpowiadał na nie.
 `chat_cuda.py` bez zmian (nieprzetestowane). Szczegóły: PROGRESS.md, Krok 29 i 30.
 
 ## Licencja

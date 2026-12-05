@@ -1945,3 +1945,18 @@ Problem: `build_context` ucinał artykuły dłuższe niż 6000 znaków do ich po
    **Domknięte w Kroku 24** -- podniesiono globalnie do 8 (`chat.py`/
    `chat_lmstudio.py`/`chat_cuda.py`/`rag_search.py`), zweryfikowano brak
    regresji na znanych pytaniach kontrolnych z Kroków 3/4c.
+
+## Krok 36 (2026-12-05): domyślny Bielik 11B v3.1 8-bit w `chat.py`, testy parsera z projektu następcy
+
+**Model:** `chat.py` domyślnie ładuje `models/Bielik-11B-v3.1-Instruct-mlx-8bit` BEZ adaptera, limit odpowiedzi 1000 tokenów
+(`--max-tokens`; wcześniej stałe 500). Adaptery były trenowane na v3.0, więc teraz trzeba je podać razem z pasującym `--model`
+(skrypt ostrzega, gdy adapter trafia na domyślny model; `test_hedge_probes_mlx.sh` poprawiony). `chat_cuda.py` bez zmian
+(nie testowany tu na CUDA). Podstawa: w projekcie następcy v3.1 8-bit vs v3.0 4-bit (oba bez adaptera) 27/21/21 i poważne błędy
+17 vs 25; adapter nie dawał mierzalnego zysku. Pary "v3.1 bez adaptera" vs "v3.0 + hedge-iter50" wprost NIE mierzono.
+**Sprawdzone na żywo (M4 Pro, jedno uruchomienie):** PPK 1,5% (art. 26), wypowiedzenie po dokładnie 3 latach = 3 miesiące,
+urlop 20 dni i po "A po 15 latach?" (`--rewrite-followups`) 26 dni, urlop na żądanie 4 dni -- poprawne; dieta do Niemiec i stawka
+VAT -- model przyznał, że w materiałach tego nie ma (to były sondy, w których miał pomagać adapter). Szczyt pamięci MLX
+13,3 GB (CLI) do 15,8 GB (kilka pytań w jednym procesie), generacja ok. 19 tok/s.
+**Testy:** `tests/test_download_acts.py` zastąpiony nowszym z projektu następcy (kod parsera jest ten sam), bez testów na PDF-ach
+ustaw spoza kadr; test cytatów między ustawami dostosowany (9 korekt zamiast 10: KSH nie ma w tym projekcie, więc cytat zostaje
+bez zmian). Dodany `pytest.ini` (marker `slow`). Lokalnie 204 testy przechodzą; bez `data/processed/` (jak w CI) 198 + 6 pominiętych.
