@@ -17,14 +17,23 @@ import download_acts as da
 from download_acts import (
     ARTICLE_SPLIT_RE,
     HEADER_FOOTER_PATTERNS,
+    apply_flattened_superscript_corrections,
     ParsePool,
     align_superscript_corrections,
     build_version_articles,
     compute_version_windows,
     default_parse_workers,
+    find_ustep_superscript_corrections_pdfplumber,
+    convert_bracket_superscripts,
+    split_annexes,
+    fix_font_mojibake,
+    odd_char_rate_per_1000,
+    SCAN_QUALITY_MAX_ODD_PER_1000,
     fix_stray_space_before_period,
     parse_articles,
     process_act_version,
+    recover_letter_superscript_headers,
+    repair_flattened_superscript_labels,
     recover_midtext_superscript_headers,
     strip_announcement_preamble,
     strip_not_yet_in_force_text,
@@ -46,6 +55,103 @@ def test_article_split_re_handles_polish_letter_suffix():
     m = ARTICLE_SPLIT_RE.match("Art. 22ł. Treść artykułu.")
     assert m is not None
     assert m.group(1) == "22ł"
+
+
+def test_recover_letter_superscript_headers_splits_glued_article():
+    """Regresja Krok 60: "Art. 5b¹." (pypdf: "Art. 5b1." albo "Art. 5a 1.")
+    nie trafiał na ARTICLE_SPLIT_RE, więc cały artykuł był wchłaniany przez
+    poprzedni (Prawo energetyczne, 17 nagłówków)."""
+    text = (
+        "Art. 5a. 1. Sprzedawca z urzędu. Art. 5a 1. 1. Agregacja odbywa się.\n"
+        "Art. 5b1. 1. Umowa. Zob. art. 5b ust. 1.\nArt. 5c. 1. Dodatek."
+    )
+    articles = parse_articles(recover_letter_superscript_headers(text))
+    assert [a["article"] for a in articles] == ["5a", "5a¹", "5b¹", "5c"]
+    assert "Agregacja" not in articles[0]["text"]
+    assert articles[1]["text"].startswith("Art. 5a¹. 1. Agregacja")
+
+
+def test_recover_letter_superscript_headers_ignores_normal_headers_and_citations():
+    text = "Art. 5a. 1. Treść. Zgodnie z art. 5a ust. 1 oraz Art. 111. 2. Inny."
+    assert recover_letter_superscript_headers(text) == text
+
+
+def test_strip_page_footnotes_cuts_from_last_marker_line():
+    """Regresja Krok 63: przypis dolny ("15) Zmiany tekstu jednolitego...")
+    trafiał do środka artykułu, a jego numer wyglądał jak punkt wyliczenia
+    (adapter zacytował nieistniejący "art. 389 pkt 15" Prawa wodnego).
+    Obcinamy od OSTATNIEJ linii z markerem -- zwykły punkt "15)" wyżej na
+    stronie zostaje."""
+    lines = [
+        "Art. 389. Pozwolenie wodnoprawne jest wymagane na:",
+        "15) coś w treści, zwykły punkt;",
+        "5) wprowadzanie substancji;",
+        "15) Zmiany tekstu jednolitego wymienionej ustawy zostały ogłoszone w Dz. U. z 2024 r. poz. 731 i",
+        "1222 oraz z 2025 r. poz. 31.",
+    ]
+    assert strip_page_footnotes(lines, "15") == lines[:3]
+
+
+def test_strip_page_footnotes_footnote_with_own_enumeration():
+    """Regresja Krok 63: przypis z 1. strony sam jest wyliczeniem ("1)
+    Niniejsza ustawa wdraża: 1) dyrektywę..."), więc cięcie od ostatniej
+    linii "1)" zostawiało jego nagłówek w art. 1 -- dopasowanie po początku
+    treści przypisu (z pdfplumber) tnie od właściwej linii."""
+    lines = [
+        "Art. 1. Ustawa reguluje gospodarowanie wodami.",
+        "1) Niniejsza ustawa w zakresie swojej regulacji wdraża:",
+        "1) dyrektywę Rady 91/271/EWG;",
+        "2) dyrektywę Rady 91/676/EWG.",
+    ]
+    assert strip_page_footnotes(lines, ("1", "Niniejszaustawa")) == lines[:1]
+    # sam numer (bez treści) -- dawne zachowanie: od ostatniej linii "1)"
+    assert strip_page_footnotes(lines, "1") == lines[:2]
+
+
+def test_strip_page_footnotes_without_marker_or_match_is_noop():
+    lines = ["Art. 1. Treść.", "2) punkt"]
+    assert strip_page_footnotes(lines, None) == lines
+    assert strip_page_footnotes(lines, "7") == lines
+
+
+def test_default_parse_workers_is_bounded():
+    assert default_parse_workers(1) == 1
+    assert 1 <= default_parse_workers() <= (__import__("os").cpu_count() or 1)
+
+
+def test_parse_pool_single_worker_runs_inline():
+    """workers=1 -- bez puli procesów, wynik identyczny ze ścieżką sekwencyjną
+    (tu na pustym PDF-ie z pypdf: zero artykułów, bez wyjątku)."""
+    import io
+
+    from pypdf import PdfWriter
+
+    buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(buf)
+    with ParsePool(1) as pool:
+        assert pool.submit(buf.getvalue(), "pusty").result() == []
+
+
+def test_align_superscript_corrections_with_count_mismatch():
+    """Regresja Krok 64: przy niezgodnej liczbie nagłówków korekta była
+    pomijana w całości, więc 22¹ zostawał jako "221" obok prawdziwego art.
+    221. Dopasowanie lokalne poprawia zgodne pary mimo rozjazdu w innym
+    miejscu (tu: pypdf ma artykuł "30", którego pdfplumber nie wykrył)."""
+    pypdf = ["22", "221", "222", "23", "30", "221"]
+    detected = ["22", "22¹", "22²", "23", "221"]
+    assert align_superscript_corrections(pypdf, detected) == {1: "22¹", 2: "22²"}
+
+
+def test_align_superscript_corrections_no_superscripts_no_fixes():
+    assert align_superscript_corrections(["1", "2", "3"], ["1", "3"]) == {}
+
+
+def test_align_superscript_corrections_bracket_letter_suffix():
+    """Notacja nawiasowa z literą (KP "Art. 18[3d]." -> "18³d"), spłaszczona
+    przez pypdf do "183d"."""
+    assert align_superscript_corrections(["18", "183d", "19", "20"], ["18", "18³d", "20"]) == {1: "18³d"}
 
 
 def test_parse_articles_basic_split():
@@ -81,11 +187,103 @@ def test_strip_not_yet_in_force_unmatched_bracket_left_untouched(capsys):
     assert "UWAGA" in capsys.readouterr().out
 
 
-# --- obwieszczenia, stemple dat, id okien (z projektu prawo polskie, Krok 65) ---
+def test_strip_not_yet_in_force_removes_orphan_angle_bracket(capsys):
+    """Prawo o ruchu drogowym (Krok 45): art. 53a/65l kończyły się
+    osieroconym '>' bez odpowiadającego '<' -- pojedynczy znak-artefakt
+    ekstrakcji PDF, nie brakujący fragment tekstu. Cokolwiek zostaje po
+    podstawieniu właściwych par '< >' jest z definicji takim artefaktem
+    i ma zostać usunięte, żeby nie zostawiać widocznego '>' w treści
+    artykułu."""
+    text = "Art. 53a. Dopuszcza się coś tam.>\nArt. 54. Inny przepis."
+    result = strip_not_yet_in_force_text(text)
+    assert "<" not in result and ">" not in result
+    assert "Dopuszcza się coś tam." in result
+
+
+def test_strip_not_yet_in_force_handles_nested_square_and_angle_brackets():
+    """Regresja Krok 46/47 (`prawo_upadlosciowe`, art. 216a@2017-11-22):
+    zagnieżdżone '[...[...] <...>...]' łamały dwa niezależne, niezachłanne
+    podstawienia regex -- `\\[(.*?)\\]` dopasowywało od zewnętrznego '['
+    do PIERWSZEGO napotkanego ']' (czyli wewnętrznego), zostawiając
+    osierocone '[' i ']' dosłownie w tekście: `[albo podpisem zaufanym .]`
+    zamiast czystego `albo podpisem zaufanym .` -- potwierdzone wprost w
+    przetworzonych danych tego kroku."""
+    text = (
+        "Przed. [1. Tekst ważny [stare słowo] <nowe słowo, jeszcze "
+        "nieobowiązujące>.] Po."
+    )
+    result = strip_not_yet_in_force_text(text)
+    assert "[" not in result and "]" not in result
+    assert "<" not in result and ">" not in result
+    assert "stare słowo" in result
+    assert "nowe słowo" not in result
+    assert "Przed." in result and "Po." in result
+
+
+def test_strip_not_yet_in_force_handles_adjacent_articles_across_bracket_boundary():
+    """Regresja Krok 46/47 (`prawo_upadlosciowe`, art. 241/242@2019-02-21):
+    gdy jeden zagnieżdżony nawias w art. 241 zostawiał osierocone '[' tuż
+    przed nagłówkiem SĄSIEDNIEGO art. 242, drugie podstawienie regex
+    (`\\[(.*?)\\]`) parowało ten osierocony '[' z pierwszym napotkanym ']'
+    GDZIEKOLWIEK dalej w tekście -- wchłaniając przy okazji cały nagłówek
+    i treść art. 242, który znikał jako osobny wpis dla tej wersji
+    historycznej. Nowy parser dopasowuje pary '< >' pozycyjnie (nie
+    regexem), a '[ ]' usuwa znak-po-znaku bez dopasowywania par w ogóle --
+    więc taki efekt domina nie może wystąpić."""
+    text = (
+        "Art. 241. [1. Tekst art. 241 [stara wersja] <nowa wersja>.]\n"
+        "Art. 242. Zupełnie inny, niepowiązany przepis."
+    )
+    result = strip_not_yet_in_force_text(text)
+    assert "Art. 242. Zupełnie inny, niepowiązany przepis." in result
+    assert "[" not in result and "]" not in result
+    assert "nowa wersja" not in result
+    assert "stara wersja" in result
+
+
+def test_strip_not_yet_in_force_closes_unclosed_future_article_at_next_header(capsys):
+    """Regresja Krok 65 (POŚ 2016 art. 286, ruch drogowy 2017 art. 80b):
+    Kancelaria zgubiła w PDF-ie zamykające '>' przyszłej wersji artykułu,
+    więc zostawała ona obok obowiązującej jako duplikat etykiety. Blok
+    zamykamy na najbliższym nagłówku -- następny artykuł zostaje."""
+    text = (
+        "[Art. 286. 1. Obowiązująca wersja.]\n"
+        "<Art. 286. 1. Przyszła wersja bez zamknięcia.\n"
+        "Art. 286a. Obowiązujący sąsiad.\n"
+        "Art. 287. Coś <nowe> dalej."
+    )
+    result = strip_not_yet_in_force_text(text)
+    assert "Przyszła wersja" not in result
+    assert "Obowiązująca wersja." in result
+    assert "Art. 286a. Obowiązujący sąsiad." in result
+    assert "nowe" not in result and "Coś  dalej." in result
+    assert [a["article"] for a in parse_articles(result)] == ["286", "286a", "287"]
+
+
+def test_strip_not_yet_in_force_keeps_article_opened_with_angle_but_closed_with_square():
+    """Prawo energetyczne 2024, art. 5ab: obowiązująca wersja otwarta
+    literówką "<" i zamknięta "]", dalej osobna przyszła wersja w "< >".
+    Obowiązująca ma zostać, przyszła zniknąć."""
+    text = (
+        "<Art. 5ab. 1. Obowiązujący tekst (gaz i prąd).]\n"
+        "<Art. 5ab. 1. Przyszły tekst (tylko gaz).>\n"
+        "Art. 5ac. Sąsiad."
+    )
+    result = strip_not_yet_in_force_text(text)
+    assert [a["article"] for a in parse_articles(result)] == ["5ab", "5ac"]
+    assert "Obowiązujący tekst" in result and "Przyszły tekst" not in result
+
+
+def test_strip_not_yet_in_force_unclosed_bracket_midtext_not_extended():
+    """Niesparowany '<' w środku tekstu (nie na nagłówku artykułu) nadal
+    nie wycina niczego -- bezpiecznik z Kroku 45 bez zmian."""
+    text = "Art. 5. Tekst <niesparowany ciąg dalszy.\nArt. 6. Dalej."
+    result = strip_not_yet_in_force_text(text)
+    assert "niesparowany ciąg dalszy." in result
 
 
 def test_strip_not_yet_in_force_closes_unclosed_future_paragraph_at_next_paragraph(capsys):
-    """Regresja Krok 33 (ustawa o systemie ubezpieczeń społecznych, art. 68
+    """Regresja Krok 141 (ustawa o systemie ubezpieczeń społecznych, art. 68
     ust. 2): "[2. stare]" + "<2. nowe" bez zamykającego '>'. Przyszłe
     brzmienie ust. 2 ma zniknąć, obowiązujące ust. 2 i ust. 3 zostają."""
     text = (
@@ -194,6 +392,80 @@ def test_strip_announcement_preamble_keeps_article_emitted_before_annex_header()
 def test_strip_announcement_preamble_noop_without_annex_header():
     text = "Marszałek Sejmu: X\nArt. 1. Zwykły tekst ujednolicony."
     assert strip_announcement_preamble(text) == text
+
+
+# --- apply_flattened_superscript_corrections ---
+
+
+def test_apply_flattened_superscript_corrections_fixes_matching_context():
+    clean_text = "audiowizualne (w tym filmowe).\n21. Ochroną objęty może być wyłącznie sposób wyrażenia."
+    corrections = [(["(w", "tym", "filmowe)."], "21", "2¹")]
+    result = apply_flattened_superscript_corrections(clean_text, corrections)
+    assert "2¹. Ochroną" in result
+    assert "21. Ochroną" not in result
+
+
+def test_apply_flattened_superscript_corrections_tolerates_line_break_whitespace():
+    """Kluczowy przypadek Kroku 48: `pypdf` wstawia '\\n' dokładnie tam,
+    gdzie `pdfplumber` (źródło kontekstu) nie widzi żadnego jawnego
+    znaku -- dopasowanie musi przetrwać tę różnicę w białych znakach."""
+    clean_text = "za wynagrodzeniem.\n§ 11. Zatrudnienie w warunkach określonych."
+    corrections = [(["za", "wynagrodzeniem.", "§"], "11", "1¹")]
+    result = apply_flattened_superscript_corrections(clean_text, corrections)
+    assert "§ 1¹. Zatrudnienie" in result
+
+
+def test_apply_flattened_superscript_corrections_applies_in_document_order():
+    """Dwie korekty z identycznym krótkim kontekstem trafiają we
+    właściwej kolejności, bo każde zastosowanie 'zużywa' jedno
+    dopasowanie (pierwsze pozostałe), tak jak w kolejności występowania
+    w dokumencie."""
+    clean_text = "§ 1. Pierwsze. § 11. Drugie. § 11. Trzecie."
+    corrections = [(["Pierwsze.", "§"], "11", "1¹"), (["Drugie.", "§"], "11", "2¹")]
+    result = apply_flattened_superscript_corrections(clean_text, corrections)
+    assert "Pierwsze. § 1¹. Drugie. § 2¹. Trzecie." in result
+
+
+def test_apply_flattened_superscript_corrections_skips_missing_context_safely(capsys):
+    clean_text = "Zupełnie inny tekst bez żadnego dopasowania."
+    corrections = [(["nigdy", "nieobecne", "słowa"], "21", "2¹")]
+    result = apply_flattened_superscript_corrections(clean_text, corrections)
+    assert result == clean_text
+    assert "UWAGA" in capsys.readouterr().out
+
+
+def test_apply_flattened_superscript_corrections_handles_terminator_other_than_period():
+    """Krok 49: cytaty w prozie nie zawsze kończą się kropką (w
+    przeciwieństwie do nagłówków ustępów) -- przecinek, myślnik zakresu
+    czy koniec zdania przed kolejnym słowem też muszą działać, dzięki
+    negatywnemu lookahead `(?!\\d)` zamiast wymogu konkretnego znaku."""
+    clean_text = "Przepisy art. 1291, art. 1361 i art. 1363 stosuje się odpowiednio."
+    corrections = [
+        (["Przepisy", "art."], "1291", "129¹"),
+        (["art.", "1291,", "art."], "1361", "136¹"),
+        (["i", "art."], "1363", "136³"),
+    ]
+    result = apply_flattened_superscript_corrections(clean_text, corrections)
+    assert "art. 129¹, art. 136¹ i art. 136³ stosuje się" in result
+
+
+def test_apply_flattened_superscript_corrections_neighbor_context_not_invalidated():
+    """Regresja Kroku 49 (znaleziona przy okazji naprawy cytatów, ale
+    dotyczyła też Kroku 48): naprawienie WCZEŚNIEJSZEJ korekty nie może
+    zepsuć "odcisku palca" NASTĘPNEJ, jeśli ten odcisk akurat cytuje
+    spłaszczony numer, który właśnie poprawiliśmy. Potwierdzony
+    rzeczywisty przypadek: `prawo_wlasnosci_przemyslowej`, "art. 1291,
+    art. 1361" -- kontekst drugiej korekty to dosłownie '1291,' (jeszcze
+    niepoprawione w momencie WYKRYCIA), więc dopasowanie musi być zawsze
+    liczone względem ORYGINALNEGO tekstu, nie względem tekstu już
+    zmodyfikowanego przez poprzednią korektę."""
+    clean_text = "w art. 1291, art. 1361 wydaje decyzję."
+    corrections = [
+        (["w", "art."], "1291", "129¹"),
+        (["w", "art.", "1291,", "art."], "1361", "136¹"),
+    ]
+    result = apply_flattened_superscript_corrections(clean_text, corrections)
+    assert "w art. 129¹, art. 136¹ wydaje decyzję." in result
 
 
 # --- recover_midtext_superscript_headers ---
@@ -309,6 +581,7 @@ def test_compute_version_windows_no_announcements():
     not (RAW_DIR / "ustawa_o_ppk_meta.json").exists(),
     reason="wymaga sieci (żywe zapytanie do ELI API) i lokalnej bazy dla porównania -- pomijane offline",
 )
+@pytest.mark.slow
 def test_process_act_version_round_trip_on_real_announcement():
     """Smoke test end-to-end na jednym, realnym, małym obwieszczeniu (ustawa
     o PPK ma tylko 4 wersje w historii -- najlżejsza z 7 ustaw)."""
@@ -342,6 +615,7 @@ def test_process_act_version_round_trip_on_real_announcement():
     not (RAW_DIR / "kodeks_pracy.pdf").exists(),
     reason="wymaga data/raw/kodeks_pracy.pdf (README, sekcja 'Odtworzenie pipeline'u', krok 2)",
 )
+@pytest.mark.slow
 def test_find_article_numbers_matches_parsed_count_for_kodeks_pracy():
     from download_acts import find_article_numbers_pdfplumber, pdf_to_clean_text
 
@@ -354,6 +628,42 @@ def test_find_article_numbers_matches_parsed_count_for_kodeks_pracy():
     detected = find_article_numbers_pdfplumber(pdf_bytes)
     assert len(detected) == len(articles)
     assert "11¹" in detected
+
+
+@pytest.mark.skipif(
+    not (RAW_DIR / "ustawa_o_rynku_pracy.pdf").exists() or not (RAW_DIR / "kodeks_pracy.pdf").exists(),
+    reason="wymaga data/raw/ustawa_o_rynku_pracy.pdf i kodeks_pracy_meta.json (README, krok 2)",
+)
+@pytest.mark.slow
+def test_find_cross_act_citation_corrections_fixes_kodeks_pracy_citations():
+    """Regresja end-to-end (Krok 50 projektu następcy): ustawa o rynku pracy
+    cytuje artykuły Kodeksu pracy o pracy zdalnej/stażu (art. 67¹⁸-67³¹) pełną
+    formą "ustawy z dnia D MIESIĄC RRRR r.". Cytuje też art. 300⁷³ KSH, ale
+    KSH nie ma w tym projekcie, więc numeru nie da się potwierdzić i celowo
+    zostaje bez zmian (w projekcie wielodziedzinowym korekt jest 10, tu 9)."""
+    from download_acts import (
+        find_citation_superscript_corrections_pdfplumber,
+        find_cross_act_citation_corrections_pdfplumber,
+        find_ustep_superscript_corrections_pdfplumber,
+        pdf_to_clean_text,
+    )
+
+    pdf_bytes = (RAW_DIR / "ustawa_o_rynku_pracy.pdf").read_bytes()
+    clean_text = pdf_to_clean_text(pdf_bytes)
+    clean_text = strip_not_yet_in_force_text(clean_text)
+    clean_text = recover_midtext_superscript_headers(clean_text)
+    clean_text = fix_stray_space_before_period(clean_text)
+    ustep_corrections = find_ustep_superscript_corrections_pdfplumber(pdf_bytes)
+    if ustep_corrections:
+        clean_text = apply_flattened_superscript_corrections(clean_text, ustep_corrections)
+    citation_corrections = find_citation_superscript_corrections_pdfplumber(pdf_bytes)
+    if citation_corrections:
+        clean_text = apply_flattened_superscript_corrections(clean_text, citation_corrections)
+    cross_act_corrections = find_cross_act_citation_corrections_pdfplumber(pdf_bytes, "ustawa_o_rynku_pracy")
+    assert len(cross_act_corrections) == 9
+    clean_text = apply_flattened_superscript_corrections(clean_text, cross_act_corrections)
+    assert "art.  67¹⁸,\nart. 67¹⁹ § 3–5, art. 67²⁴ § 1 pkt 1, 2 i 4, § 2–5, art. 67²⁵, art. 67²⁷, art. 67³¹" in clean_text
+    assert "art. 30073\nustawy z dnia 15 września 2000 r. – Kodeks spółek handlowych" in clean_text
 
 
 @pytest.mark.skipif(
@@ -387,76 +697,6 @@ class TestProcessedArticles:
         data = self._load()
         pit = [a for a in data if a["act_title"].startswith("Ustawa z dnia 26 lipca 1991")]
         assert "52zb" in {a["article"] for a in pit}
-
-
-# --- przypisy dolne + ParsePool (przeniesione z projektu "RAG-LoRA - prawo
-# polskie", PROGRESS.md Krok 63) ---
-
-
-def test_strip_page_footnotes_cuts_from_last_marker_line():
-    lines = [
-        "Art. 389. Pozwolenie wodnoprawne jest wymagane na:",
-        "15) coś w treści, zwykły punkt;",
-        "5) wprowadzanie substancji;",
-        "15) Zmiany tekstu jednolitego wymienionej ustawy zostały ogłoszone w Dz. U. z 2024 r. poz. 731 i",
-        "1222 oraz z 2025 r. poz. 31.",
-    ]
-    assert strip_page_footnotes(lines, "15") == lines[:3]
-
-
-def test_strip_page_footnotes_footnote_with_own_enumeration():
-    lines = [
-        "Art. 1. Ustawa reguluje gospodarowanie wodami.",
-        "1) Niniejsza ustawa w zakresie swojej regulacji wdraża:",
-        "1) dyrektywę Rady 91/271/EWG;",
-        "2) dyrektywę Rady 91/676/EWG.",
-    ]
-    assert strip_page_footnotes(lines, ("1", "Niniejszaustawa")) == lines[:1]
-    assert strip_page_footnotes(lines, "1") == lines[:2]
-
-
-def test_strip_page_footnotes_without_marker_or_match_is_noop():
-    lines = ["Art. 1. Treść.", "2) punkt"]
-    assert strip_page_footnotes(lines, None) == lines
-    assert strip_page_footnotes(lines, "7") == lines
-
-
-def test_default_parse_workers_is_bounded():
-    assert default_parse_workers(1) == 1
-    assert 1 <= default_parse_workers() <= (__import__("os").cpu_count() or 1)
-
-
-def test_parse_pool_single_worker_runs_inline():
-    import io
-
-    from pypdf import PdfWriter
-
-    buf = io.BytesIO()
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    writer.write(buf)
-    with ParsePool(1) as pool:
-        assert pool.submit(buf.getvalue(), "pusty").result() == []
-
-
-def test_align_superscript_corrections_with_count_mismatch():
-    """Regresja Krok 64: przy niezgodnej liczbie nagłówków korekta była
-    pomijana w całości, więc 22¹ zostawał jako "221" obok prawdziwego art.
-    221. Dopasowanie lokalne poprawia zgodne pary mimo rozjazdu w innym
-    miejscu (tu: pypdf ma artykuł "30", którego pdfplumber nie wykrył)."""
-    pypdf = ["22", "221", "222", "23", "30", "221"]
-    detected = ["22", "22¹", "22²", "23", "221"]
-    assert align_superscript_corrections(pypdf, detected) == {1: "22¹", 2: "22²"}
-
-
-def test_align_superscript_corrections_no_superscripts_no_fixes():
-    assert align_superscript_corrections(["1", "2", "3"], ["1", "3"]) == {}
-
-
-def test_align_superscript_corrections_bracket_letter_suffix():
-    """Notacja nawiasowa z literą (KP "Art. 18[3d]." -> "18³d"), spłaszczona
-    przez pypdf do "183d"."""
-    assert align_superscript_corrections(["18", "183d", "19", "20"], ["18", "18³d", "20"]) == {1: "18³d"}
 
 
 def test_pick_text_file_history_prefers_snapshot_over_updated_unified_text():
@@ -573,3 +813,135 @@ def test_split_annexes_single_unnumbered_and_none():
     assert out[1]["text"] == "Załącznik. Kategorie obiektów budowlanych"
     plain = [{"article": "5", "text": "Art. 5. zgodnie z załącznikiem do ustawy."}]
     assert da.split_annexes(plain) == plain
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        # adnotacja w środku zdania -- zdanie zostaje sklejone (Krok 74, art. 94³ KP)
+        (
+            "wywołujące u niego zaniżoną ocenę Nowe brzmienie art. 94 3 wejdzie w życie z dn. 5.11.2026 r. "
+            "(Dz. U. z 2026 r. poz. 1046). przydatności zawodowej",
+            "wywołujące u niego zaniżoną ocenę przydatności zawodowej",
+        ),
+        # dwie adnotacje pod rząd na końcu artykułu
+        (
+            "na podstawie odrębnych przepisów. Nowe brzmienie art. 18 3d wejdzie w życie z dn. 5.11.2026 r. "
+            "(Dz. U. z 2026 r. poz. 1046). Nowe brzmienie art. 18 3e wejdzie w życie z dn. 5.11.2026 r. "
+            "(Dz. U. z 2026 r. poz. 1046).",
+            "na podstawie odrębnych przepisów.",
+        ),
+        # opis z nawiasem, skrótami i wielokrotnym "w ..."
+        (
+            "przychód w kwocie Zmiana (dodanie wyrazów) w lit. b w pkt 3 w ust. 4 w art. 25b wejdzie w życie "
+            "z dn. 1.10.2026 r. (Dz. U. z 2026 r. poz. 846). przekraczającej",
+            "przychód w kwocie przekraczającej",
+        ),
+        (
+            "ubezpieczeń społecznych; Art. 85 j wejdzie w życie z dn. 1.01.2027 r. (Dz. U. z 2026 r. poz. 26). "
+            "2) prawidłowość",
+            "ubezpieczeń społecznych; 2) prawidłowość",
+        ),
+        (
+            "toczącym się postępowaniem; Nowe brzmienie wprowadz. do wylicz. w art. 298 wejdzie w życie z dn. "
+            "1.01.2027 r. (Dz. U. z 2026 r. poz. 1098).",
+            "toczącym się postępowaniem;",
+        ),
+        # bez rozpoznawalnego opisu -- nic nie ruszamy (lepiej szum niż ucięty przepis)
+        (
+            "Ustawa wejdzie w życie z dn. 1.01.2027 r. (Dz. U. z 2026 r. poz. 1).",
+            "Ustawa wejdzie w życie z dn. 1.01.2027 r. (Dz. U. z 2026 r. poz. 1).",
+        ),
+        ("Art. 5. Zwykły przepis bez adnotacji.", "Art. 5. Zwykły przepis bez adnotacji."),
+    ],
+)
+def test_strip_entry_into_force_annotations(raw, expected):
+    assert da.strip_entry_into_force_annotations(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (
+            "o których mowa w lit. a; Zmiana we wprowadzeniu do wyliczenia w ust. 9c w art. 401c wejdzie w życie "
+            "z dn. 1.01.20 30 r. (Dz. U. z 2025 r. poz. 303). 5) dofinansowanie",
+            "o których mowa w lit. a; 5) dofinansowanie",
+        ),
+        (
+            "na kierowcę. Dodany ust. 7c w art. 100aa wejdzie w życie z dn. określonym w komunikacie, o którym mowa "
+            "w art. 21 ustawy z dnia 14 października 2021 r. o zmianie ustawy o transporcie drogowym oraz niektórych "
+            "innych ustaw (Dz. U. poz. 1997, z 2022 r. poz. 1002). b) pkt 11",
+            "na kierowcę. b) pkt 11",
+        ),
+        # prawdziwa treść przepisu o wejściu w życie -- zostaje
+        (
+            "w zakresie, w jakim dotyczy planu, wejdzie w życie z dniem 1 stycznia 2027 r. 1a. W planie",
+            "w zakresie, w jakim dotyczy planu, wejdzie w życie z dniem 1 stycznia 2027 r. 1a. W planie",
+        ),
+    ],
+)
+def test_strip_entry_into_force_annotations_variants(raw, expected):
+    assert da.strip_entry_into_force_annotations(raw) == expected
+
+
+def test_repair_flattened_superscript_labels_kpc_block():
+    # Krok 84: KPC art. 479^28-479^35 -- pdfplumber nie wykrył nagłówków
+    labels = ["477", "477¹⁴", "47714a", "47715", "47716", "478", "479", "47928", "47929", "47929a", "47930", "479⁸⁹", "480"]
+    assert repair_flattened_superscript_labels(labels) == {
+        2: "477¹⁴a", 3: "477¹⁵", 4: "477¹⁶", 7: "479²⁸", 8: "479²⁹", 9: "479²⁹a", 10: "479³⁰",
+    }
+
+
+def test_repair_flattened_superscript_labels_leaves_normal_numbering_alone():
+    # Poprawna, rosnąca numeracja (także z artykułami o dłuższych numerach, które
+    # zaczynają się od poprzedniego) nie może być ruszana -- brak późniejszego spadku
+    assert repair_flattened_superscript_labels(["1", "12", "121", "1217", "1217a", "1218"]) == {}
+    assert repair_flattened_superscript_labels(["1", "2", "3", "10", "11", "100", "101", "1000"]) == {}
+    assert repair_flattened_superscript_labels(["4", "4¹", "5", "50", "500", "5000"]) == {}
+
+
+def test_fix_font_mojibake_repairs_mac_font_text():
+    # Krok 86: realne fragmenty z okien historii sprzed 2014 (USUS, KPA, POŚ...)
+    garbled = ("Przepisy okreÊlajà, ˝e dzia∏ajà organy i uwa˝a si´ wzgl´du; "
+               "DZIA¸ I PRZEJÂCIOWE IKO¡COWE, U˚YTKOWE, URZ¢DOWE; zg∏oszeƒ, paêdziern, chodziç. ") * 4
+    fixed = fix_font_mojibake(garbled)
+    assert "określają, że działają organy i uważa się względu" in fixed
+    assert "DZIAŁ I PRZEJŚCIOWE IKOŃCOWE, UŻYTKOWE, URZĘDOWE; zgłoszeń, październ, chodzić." in fixed
+    assert not any(c in fixed for c in "∏à´˝ƒ")
+
+
+def test_fix_font_mojibake_leaves_healthy_text_alone():
+    healthy = "Art. 1. § 1. Przepisy ustawy określają zasady działania; zob. też art. 5 (fr. café, à la carte)."
+    assert fix_font_mojibake(healthy) == healthy
+
+
+def test_odd_char_rate_separates_healthy_text_from_broken_scans():
+    # Krok 86: zdrowy tekst ustawy vs. zepsuty skan OCR (KPA przed 2000: "Orgpn", "podle~ ga")
+    healthy = ["Art. 1. § 1. Kodeks postępowania administracyjnego normuje postępowanie przed organami (zob. też art. 5)."] * 20
+    broken = ["Art. 25. §, 1. Orgpn administracji państwowej podle~ ga wyłączeniu od . załatwienia sprawy ~ ~ ' \u2022 \u2022 ~"] * 20
+    assert odd_char_rate_per_1000(healthy) < 1.0
+    assert odd_char_rate_per_1000(broken) > SCAN_QUALITY_MAX_ODD_PER_1000
+    assert odd_char_rate_per_1000([]) == 0.0
+
+
+def test_convert_bracket_superscripts_converts_attached_digits_only():
+    # Krok 90: "[n]" przyklejone do liczby = indeks górny; nawias redakcyjny zostaje
+    # nagłówek "Art. 18[4]." (wielka litera) zostaje -- obsługuje go geometria PDF
+    assert convert_bracket_superscripts("Art. 18[4]. § 2[1]. art. 22[1] pkt 5[2]) ust. 3[3d]") == (
+        "Art. 18[4]. § 2¹. art. 22¹ pkt 5²) ust. 3³d"
+    )
+    editorial = "[stary tekst] oraz [1. Treść] i ust. [2] albo [nowy wyraz]."
+    assert convert_bracket_superscripts(editorial) == editorial
+
+
+def test_split_annexes_without_annexes_header_uses_standalone_line():
+    # Krok 90: Prawo lotnicze 2026 -- po ostatnim artykule od razu "Załącznik nr 1"
+    arts = [{"article": "231", "text": "Art. 231. Traci moc ustawa."},
+            {"article": "232", "text": "Art. 232. Ustawa wchodzi w życie po 3 miesiącach.\nZałącznik nr 1\nLp. Wyszczególnienie\n1. Naruszenie A\nZałącznik nr 2\n(uchylony)"}]
+    out = split_annexes(arts)
+    assert [a["article"] for a in out] == ["231", "232", "załącznik nr 1", "załącznik nr 2"]
+    assert out[1]["text"] == "Art. 232. Ustawa wchodzi w życie po 3 miesiącach."
+    assert "Naruszenie A" in out[2]["text"]
+    # zwykła proza z odwołaniem w środku linii nie uruchamia podziału
+    prose = [{"article": "9", "text": "Art. 9. Zgodnie z\nZałącznik nr 1 do ustawy stosuje się wzór."}]
+    assert split_annexes(prose) == prose

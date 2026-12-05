@@ -21,7 +21,7 @@ run() {
     echo "=================================================================="
     echo "### $label"
     echo "=================================================================="
-    .venv/bin/python scripts/chat.py $adapter_flag --prompt "$prompt"
+    .venv/bin/python scripts/chat.py --model models/Bielik-11B-v3.0-Instruct-mlx $adapter_flag --prompt "$prompt"
 }
 
 run "1a. PPK -- iter25" "--adapter-path adapters/bielik11b-kadry-lora-hedge-iter25" \

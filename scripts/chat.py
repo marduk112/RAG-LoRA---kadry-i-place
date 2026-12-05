@@ -1,21 +1,16 @@
 """
-Asystent kadrowo-płacowy: RAG (rag_search.RagIndex) + douczony Bielik (LoRA).
+Asystent kadrowo-płacowy: RAG (rag_search.RagIndex) + Bielik (MLX), opcjonalnie z adapterem LoRA.
 
 RAG dostarcza aktualny, źródłowy tekst artykułów ustaw jako kontekst w
-promptcie -- LoRA uczy model odpowiedniego stylu odpowiedzi (zwięzłość,
-cytowanie artykułów, przyznawanie się do niewiedzy, gdy kontekst nie
-wystarcza). Fakty mają pochodzić z kontekstu RAG, a nie z pamięci wag
+promptcie. Fakty mają pochodzić z tego kontekstu, a nie z pamięci wag
 modelu -- to naprawia niedokładności zaobserwowane w testach samego
 douczonego modelu bez kontekstu (patrz PROGRESS.md, krok 4b).
 
-Domyślny model: Bielik-11B-v3.0-Instruct + adapter
-bielik11b-kadry-lora-hedge-iter50 (patrz PROGRESS.md, Krok 27 -- douczony
-na zbiorze z Kroku 26 rozszerzonym o przykłady hedgingu). Zastrzeżenie:
-ten adapter NIE jest w 100% niezawodny w przyznawaniu się do niewiedzy
-poza korpusem RAG (patrz Krok 27, test VAT) -- czysty model bazowy bez
-adaptera (--no-adapter) wypadał na tym wymiarze czyściej we wszystkich
-dotąd przetestowanych przypadkach, kosztem gorszego stylu/cytowania na
-faktach, które RAG dostarcza poprawnie.
+Domyślny model (Krok 36): Bielik-11B-v3.1-Instruct, 8-bit, BEZ adaptera,
+limit odpowiedzi 1000 tokenów. Adaptery z tego projektu były trenowane na
+Bieliku v3.0 (i 4.5B v3.0) -- używaj ich tylko razem z pasującym --model:
+    python scripts/chat.py --model models/Bielik-11B-v3.0-Instruct-mlx \\
+        --adapter-path adapters/bielik11b-kadry-lora-hedge-iter50
 
 Tryb interaktywny pamięta kontekst rozmowy (poprzednie pytania i
 odpowiedzi trafiają do promptu przy kolejnych turach) -- wpisz /nowy,
@@ -36,9 +31,9 @@ starcie; samo /data (bez daty) wraca do stanu bieżącego.
 Użycie:
     python scripts/chat.py                          # tryb interaktywny
     python scripts/chat.py --prompt "pytanie..."     # pojedyncze pytanie
-    python scripts/chat.py --no-adapter              # bazowy model bez LoRA
     python scripts/chat.py --file umowa.pdf          # z wgranym plikiem od startu
     python scripts/chat.py --as-of 2019-06-01        # stan prawny na dany dzień
+    python scripts/chat.py --max-tokens 1500         # dłuższy limit odpowiedzi
     python scripts/chat.py \\
         --model models/Bielik-4.5B-v3.0-Instruct-mlx \\
         --adapter-path adapters/bielik-kadry-lora-v3-iter25  # szybszy wariant 4.5B
@@ -62,8 +57,9 @@ from prompt import (
 from rag_search import RagIndex
 
 ROOT = Path(__file__).resolve().parent.parent
-MODEL_PATH = ROOT / "models" / "Bielik-11B-v3.0-Instruct-mlx"
-DEFAULT_ADAPTER_PATH = ROOT / "adapters" / "bielik11b-kadry-lora-hedge-iter50"
+MODEL_PATH = ROOT / "models" / "Bielik-11B-v3.1-Instruct-mlx-8bit"
+# Krok 36: 500 tokenów ucinało odpowiedzi Bielika (w projekcie następcy 48 z 76 odpowiedzi v3.1).
+DEFAULT_MAX_TOKENS = 1000
 
 
 def rewrite_followup(model, tokenizer, history: list[dict], question: str) -> str:
@@ -83,6 +79,7 @@ def answer(
     verbose: bool,
     as_of: str | None = None,
     rewrite_followups: bool = False,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
 ) -> str:
     if history and looks_like_meta_question(question):
         # Pytanie o przebieg rozmowy -- pomijamy fragmenty RAG (wyszukane
@@ -100,7 +97,7 @@ def answer(
         }
     messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history + [current_turn]
     prompt = tokenizer.apply_chat_template(messages, add_generation_prompt=True)
-    text = generate(model, tokenizer, prompt=prompt, max_tokens=500, verbose=verbose)
+    text = generate(model, tokenizer, prompt=prompt, max_tokens=max_tokens, verbose=verbose)
     # W historii trzymamy samo pytanie (bez fragmentów RAG) -- fragmenty
     # doklejane są od nowa przy każdej turze, więc trzymanie ich też w
     # historii bardzo szybko przepełnia okno kontekstu (patrz PROGRESS.md,
@@ -111,11 +108,17 @@ def answer(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Asystent kadrowo-płacowy (RAG + Bielik LoRA)")
+    parser = argparse.ArgumentParser(description="Asystent kadrowo-płacowy (RAG + Bielik)")
     parser.add_argument("--prompt", type=str, default=None, help="Pojedyncze pytanie zamiast trybu interaktywnego")
-    parser.add_argument("--model", type=str, default=str(MODEL_PATH), help="Ścieżka do modelu bazowego w formacie MLX")
-    parser.add_argument("--adapter-path", type=str, default=str(DEFAULT_ADAPTER_PATH))
-    parser.add_argument("--no-adapter", action="store_true", help="Użyj bazowego modelu bez LoRA")
+    parser.add_argument("--model", type=str, default=str(MODEL_PATH), help="Ścieżka do modelu w formacie MLX (domyślnie Bielik v3.1 8-bit)")
+    parser.add_argument(
+        "--adapter-path", type=str, default=None,
+        help="Adapter LoRA (domyślnie żaden); musi pasować do --model, adaptery z tego projektu są do Bielika v3.0",
+    )
+    parser.add_argument("--no-adapter", action="store_true", help="Pomiń --adapter-path (domyślnie i tak bez adaptera)")
+    parser.add_argument(
+        "--max-tokens", type=int, default=DEFAULT_MAX_TOKENS, help=f"Limit tokenów odpowiedzi (domyślnie {DEFAULT_MAX_TOKENS})"
+    )
     parser.add_argument(
         "--top-k",
         type=int,
@@ -128,8 +131,8 @@ def main():
         "--rewrite-followups",
         action="store_true",
         help="Przepisuj pytania uzupełniające (\"a po 15 latach?\") na samodzielne dodatkowym wywołaniem modelu "
-        "(PROGRESS.md, Krok 29/30). Domyślnie WYŁĄCZONE: Bielik v3.0 odpowiadał na pytanie zamiast je przepisać; "
-        "zmierzono tylko z Bielikiem v3.1 8-bit (--model models/Bielik-11B-v3.1-Instruct-mlx-8bit --no-adapter)",
+        "(PROGRESS.md, Krok 29/30). Domyślnie WYŁĄCZONE; zmierzone z domyślnym Bielikiem v3.1 8-bit -- "
+        "Bielik v3.0 odpowiadał na pytanie zamiast je przepisać",
     )
     parser.add_argument("--max-turns", type=int, default=6, help="Ile ostatnich par pytanie/odpowiedź zachować w kontekście rozmowy")
     parser.add_argument("--file", type=str, default=None, help="Ścieżka do pliku PDF (tekstowego) wgrywanego jako dodatkowy kontekst")
@@ -144,6 +147,8 @@ def main():
     args = parser.parse_args()
 
     adapter_path = None if args.no_adapter else args.adapter_path
+    if adapter_path and Path(args.model).resolve() == MODEL_PATH.resolve():
+        print("[UWAGA] Adaptery z tego projektu były trenowane na Bieliku v3.0 -- podaj pasujący --model (patrz README).")
     print(f"[INFO] Ładowanie modelu ({Path(args.model).name}, adapter={adapter_path or '(brak)'})...")
     model, tokenizer = load(args.model, adapter_path=adapter_path)
 
@@ -159,7 +164,8 @@ def main():
         print(f"[INFO] Stan prawny na dzień: {args.as_of}")
 
     if args.prompt:
-        answer(model, tokenizer, rag, file_index, [], args.prompt, args.top_k, verbose=True, as_of=args.as_of)
+        answer(model, tokenizer, rag, file_index, [], args.prompt, args.top_k, verbose=True, as_of=args.as_of,
+               max_tokens=args.max_tokens)
         return
 
     print("\nAsystent kadrowo-płacowy gotowy. Wpisz pytanie (Ctrl+C aby zakończyć, /nowy aby zacząć nowy wątek, /plik <ścieżka> aby wgrać PDF, /data RRRR-MM-DD aby zapytać o stan prawny na dany dzień).\n")
@@ -205,7 +211,7 @@ def main():
         print("Asystent: ", end="", flush=True)
         text = answer(
             model, tokenizer, rag, file_index, history, question, args.top_k, verbose=False, as_of=as_of,
-            rewrite_followups=args.rewrite_followups,
+            rewrite_followups=args.rewrite_followups, max_tokens=args.max_tokens,
         )
         print(text, "\n")
         history = trim_history(history, args.max_turns)
