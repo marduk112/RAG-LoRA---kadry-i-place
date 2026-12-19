@@ -544,8 +544,10 @@ Ustawy się zmieniają — bywają nowelizowane albo, jak pokazał przypadek
 ustawy o promocji zatrudnienia (patrz wyżej), całkowicie uchylane i
 zastępowane nowymi aktami. Ten skrypt automatyzuje kontrolę, którą
 wcześniej robiliśmy ręcznie: dla każdej ustawy w bazie pyta ELI API,
-czy status się nie zmienił, czy akt nie został uchylony, i czy nie
-pojawił się nowszy tekst ujednolicony niż ten, który mamy pobrany.
+czy status się nie zmienił, czy akt nie został uchylony, czy nie
+pojawił się nowszy tekst ujednolicony niż ten, który mamy pobrany, i czy
+nie zmieniła się treść pliku pod tą samą nazwą (suma SHA-256 — Sejm
+potrafi nanieść nowelizację bez zmiany nazwy; skrypt pobiera w tym celu PDF-y).
 Nic nie modyfikuje, tylko raportuje (kod wyjścia 1, jeśli coś wymaga
 uwagi):
 

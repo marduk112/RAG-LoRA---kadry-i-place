@@ -43,6 +43,7 @@ Uruchomienie:
 
 import argparse
 import difflib
+import hashlib
 import io
 import json
 import multiprocessing
@@ -133,6 +134,25 @@ SUPERSCRIPT_SIZE_RATIO = 0.85  # znak uznajemy za indeks górny, gdy jego czcion
 QUOTE_CHARS = {"„", '"', "“", "”", "»"}  # "Art. N." w cudzysłowie to zwykle cytat nowelizowanego przepisu innej ustawy, nie prawdziwy nagłówek tego aktu
 
 
+def _not_yet_in_force_chars(texts: list[str]) -> set[int]:
+    """PURE. Indeksy znaków leżących wewnątrz DOMKNIĘTEJ pary "< ... >". Niesparowany "<"
+    (Sejm czasem gubi ">") niczego nie wyłącza -- wcześniej pomijał nagłówki aż do następnego
+    ">" w dokumencie, a w KPC z 2026-12 takiego już nie było i przepadło 2/3 nagłówków
+    (art. 694¹ wychodził jako "6941", Krok 159). Wyjątek: niesparowany "<" tuż przed "Art."
+    to przyszły artykuł, który `strip_not_yet_in_force_text` usuwa -- jego nagłówek pomijamy."""
+    inside: set[int] = set()
+    open_positions: list[int] = []
+    for i, text in enumerate(texts):
+        if text == "<":
+            open_positions.append(i)
+        elif text == ">" and open_positions:
+            inside.update(range(open_positions.pop(), i + 1))
+    for i in open_positions:
+        if "".join(texts[i + 1 : i + 5]).startswith("Art."):
+            inside.add(i + 1)
+    return inside
+
+
 def find_article_numbers_pdfplumber(pdf_bytes: bytes) -> list[str]:
     """Wykrywa numery artykułów bezpośrednio z geometrii znaków w PDF-ie
     (rozmiar czcionki, pozycja), żeby odróżnić prawdziwe numery z
@@ -166,19 +186,11 @@ def find_article_numbers_pdfplumber(pdf_bytes: bytes) -> list[str]:
         return numbers
     body_size = Counter(round(c["size"], 1) for c in chars).most_common(1)[0][0]
     i, n = 0, len(chars)
-    in_not_yet_in_force = False  # wewnątrz "< ... >" -- patrz strip_not_yet_in_force_text, ten sam tekst tam jest usuwany
+    # wewnątrz "< ... >" -- patrz strip_not_yet_in_force_text, ten sam tekst tam jest usuwany
+    skipped = _not_yet_in_force_chars([c["text"] for c in chars])
     while i < n:
-        text = chars[i]["text"]
-        if text == "<":
-            in_not_yet_in_force = True
-            i += 1
-            continue
-        if text == ">":
-            in_not_yet_in_force = False
-            i += 1
-            continue
         preceded_by_quote = i > 0 and chars[i - 1]["text"] in QUOTE_CHARS
-        if in_not_yet_in_force or preceded_by_quote or i >= n - 4 or not (
+        if i in skipped or preceded_by_quote or i >= n - 4 or not (
             chars[i]["text"] == "A" and chars[i + 1]["text"] == "r"
             and chars[i + 2]["text"] == "t" and chars[i + 3]["text"] == "."
         ):
@@ -1697,6 +1709,8 @@ class ParsePool:
 def save_act_raw(act: dict, meta: dict, pdf_bytes: bytes) -> None:
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     (RAW_DIR / f"{act['short']}.pdf").write_bytes(pdf_bytes)
+    # suma pliku: Sejm podmienia treść pod tą samą nazwą (Krok 159), check_acts_freshness.py to po niej wykrywa
+    meta = {**meta, "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest()}
     (RAW_DIR / f"{act['short']}_meta.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
     )

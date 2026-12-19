@@ -5,7 +5,11 @@ download_acts.py:
 1. akt nie został uchylony (status / inForce / "Akty uchylające"),
 2. nie pojawił się nowszy tekst ujednolicony (zmiana nazwy pliku typu
    "U" w metadanych aktu -- oznacza nowelizację, której jeszcze nie
-   mamy w data/processed/).
+   mamy w data/processed/),
+3. nie zmieniła się TREŚĆ pliku pod tą samą nazwą (suma SHA-256 PDF-a vs
+   `pdf_sha256` zapisane przy pobraniu). Sejm nanosi nowelizacje w miejscu,
+   więc sama nazwa pliku tego nie pokazuje. Sam ponownie wygenerowany plik
+   (inne odstępy) też to zgłosi.
 
 To zautomatyzowana wersja ręcznej kontroli, która przy kroku 5
 (PROGRESS.md) wykryła, że "ustawa o promocji zatrudnienia i
@@ -21,12 +25,13 @@ Użycie:
     python scripts/check_acts_freshness.py
 """
 
+import hashlib
 import sys
 from pathlib import Path
 
 import requests
 
-from download_acts import ACTS, API_BASE, RAW_DIR, pick_text_file
+from download_acts import ACTS, API_BASE, RAW_DIR, fetch_pdf_bytes, pick_text_file
 
 OK_STATUSES = {"obowiązujący", "akt posiada tekst jednolity"}
 
@@ -44,7 +49,7 @@ def check_act(act: dict) -> tuple[list[str], list[str]]:
     """Zwraca (problemy, informacje); pusta lista problemów = wszystko w porządku.
 
     Problem (psuje wynik, kod wyjścia 1): akt uchylony/nieobowiązujący, nowszy tekst
-    ujednolicony, brak lokalnych metadanych. Informacja (NIE psuje wyniku): zmieniła się
+    ujednolicony, inna treść pliku, brak lokalnych metadanych. Informacja (NIE psuje wyniku): zmieniła się
     tylko data `changeDate` w metadanych -- bywa tak przy poprawkach metadanych i przy
     nowelizacjach jeszcze bez tekstu ujednoliconego; sprawdź ręcznie, jeśli zależy Ci
     na najświeższym stanie."""
@@ -75,13 +80,20 @@ def check_act(act: dict) -> tuple[list[str], list[str]]:
         problems.append(f"akt UCHYLONY -- następca(y): {successors}")
 
     try:
-        _, remote_file = pick_text_file(remote)
+        remote_kind, remote_file = pick_text_file(remote)
         _, local_file = pick_text_file(local)
         if remote_file != local_file:
             problems.append(
                 f"pojawił się nowszy tekst ujednolicony ({local_file} -> {remote_file}) "
                 "-- prawdopodobna nowelizacja, dane w RAG mogą być nieaktualne"
             )
+        elif local.get("pdf_sha256"):
+            digest = hashlib.sha256(fetch_pdf_bytes(act, remote_kind, remote_file)).hexdigest()
+            if digest != local["pdf_sha256"]:
+                problems.append(
+                    f"zmieniła się treść pliku {remote_file} -- pobierz akt ponownie "
+                    "(download_acts.py) i przebuduj indeks"
+                )
     except RuntimeError as e:
         problems.append(f"nie można porównać tekstów: {e}")
 

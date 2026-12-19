@@ -1,7 +1,7 @@
 {
   "address": "WDU19990600636",
   "announcementDate": "1999-06-25",
-  "changeDate": "2026-10-09T00:00:00",
+  "changeDate": "2026-11-20T00:00:00",
   "displayAddress": "Dz.U. 1999 nr 60 poz. 636",
   "pos": 636,
   "promulgation": "1999-07-12",
@@ -85,6 +85,9 @@
       },
       {
         "id": "MP/2026/210"
+      },
+      {
+        "id": "MP/2026/1159"
       },
       {
         "id": "MP/2025/759"
@@ -942,5 +945,6 @@
     }
   ],
   "validFrom": "1999-09-01",
-  "ELI": "DU/1999/636"
+  "ELI": "DU/1999/636",
+  "pdf_sha256": "69bdd68d9a8af9cf2d517bc3499d535d9ea4db28bad25a4083678b4ae3618f28"
 }

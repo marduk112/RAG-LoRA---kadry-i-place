@@ -10,6 +10,8 @@ patrz README.md, sekcja "Odtworzenie pipeline'u".
 import json
 from pathlib import Path
 
+import re
+
 import pytest
 
 import download_acts as da
@@ -639,8 +641,8 @@ def test_find_cross_act_citation_corrections_fixes_kodeks_pracy_citations():
     """Regresja end-to-end (Krok 50 projektu następcy): ustawa o rynku pracy
     cytuje artykuły Kodeksu pracy o pracy zdalnej/stażu (art. 67¹⁸-67³¹) pełną
     formą "ustawy z dnia D MIESIĄC RRRR r.". Cytuje też art. 300⁷³ KSH, ale
-    KSH nie ma w tym projekcie, więc numeru nie da się potwierdzić i celowo
-    zostaje bez zmian (w projekcie wielodziedzinowym korekt jest 10, tu 9)."""
+    KSH nie ma w tym projekcie, więc numeru nie da się potwierdzić i zostaje
+    taki, jak w PDF-ie."""
     from download_acts import (
         find_citation_superscript_corrections_pdfplumber,
         find_cross_act_citation_corrections_pdfplumber,
@@ -660,10 +662,14 @@ def test_find_cross_act_citation_corrections_fixes_kodeks_pracy_citations():
     if citation_corrections:
         clean_text = apply_flattened_superscript_corrections(clean_text, citation_corrections)
     cross_act_corrections = find_cross_act_citation_corrections_pdfplumber(pdf_bytes, "ustawa_o_rynku_pracy")
-    assert len(cross_act_corrections) == 9
-    clean_text = apply_flattened_superscript_corrections(clean_text, cross_act_corrections)
-    assert "art.  67¹⁸,\nart. 67¹⁹ § 3–5, art. 67²⁴ § 1 pkt 1, 2 i 4, § 2–5, art. 67²⁵, art. 67²⁷, art. 67³¹" in clean_text
-    assert "art. 30073\nustawy z dnia 15 września 2000 r. – Kodeks spółek handlowych" in clean_text
+    if cross_act_corrections:
+        clean_text = apply_flattened_superscript_corrections(clean_text, cross_act_corrections)
+    # sprawdzamy wynik, nie liczbę korekt: zależy od wydania PDF-a (od 2026-12 indeksy
+    # górne są już w warstwie tekstowej i nie ma czego poprawiać)
+    flat = " ".join(clean_text.split())
+    assert "art. 67¹⁸, art. 67¹⁹ § 3–5, art. 67²⁴ § 1 pkt 1, 2 i 4, § 2–5, art. 67²⁵, art. 67²⁷, art. 67³¹" in flat
+    assert not re.search(r"art\. 67(18|19|24|25|27|31)\b", flat)
+    assert re.search(r"art\. 300(73|⁷³) ustawy z dnia 15 września 2000 r\. – Kodeks spółek handlowych", flat)
 
 
 @pytest.mark.skipif(
@@ -945,3 +951,27 @@ def test_split_annexes_without_annexes_header_uses_standalone_line():
     # zwykła proza z odwołaniem w środku linii nie uruchamia podziału
     prose = [{"article": "9", "text": "Art. 9. Zgodnie z\nZałącznik nr 1 do ustawy stosuje się wzór."}]
     assert split_annexes(prose) == prose
+
+
+# --- _not_yet_in_force_chars (Krok 159) ---
+
+
+def _skipped_text(text: str) -> str:
+    return "".join(text[i] for i in sorted(da._not_yet_in_force_chars(list(text))))
+
+
+def test_not_yet_in_force_chars_covers_only_matched_pairs():
+    assert _skipped_text("a <b <c> d> e") == "<b <c> d>"
+
+
+def test_not_yet_in_force_chars_ignores_unmatched_bracket_before_prose():
+    # zgubiony ">" nie może wyłączyć wykrywania nagłówków w reszcie dokumentu
+    text = "x <§ 4. przyszły ustęp. Art. 694. y <z> Art. 695."
+    assert _skipped_text(text) == "<z>"
+
+
+def test_not_yet_in_force_chars_skips_header_of_unclosed_future_article():
+    text = "x <Art. 5. przyszły. Art. 6."
+    skipped = da._not_yet_in_force_chars(list(text))
+    assert text.index("Art. 5") in skipped
+    assert text.index("Art. 6") not in skipped

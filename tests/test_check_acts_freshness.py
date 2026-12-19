@@ -2,6 +2,8 @@
 od INFORMACJI (sama zmiana `changeDate`).
 Odpowiedzi ELI API są podstawiane -- bez sieci."""
 
+import hashlib
+
 import check_acts_freshness as caf
 
 
@@ -60,3 +62,19 @@ def test_missing_local_meta_is_a_problem(monkeypatch):
     monkeypatch.setattr(caf, "load_local_meta", lambda short: None)
     problems, infos = caf.check_act(ACT)
     assert problems and not infos
+
+
+def test_same_file_name_with_new_content_is_a_problem(monkeypatch):
+    local = {**_meta(), "pdf_sha256": hashlib.sha256(b"stary").hexdigest()}
+    monkeypatch.setattr(caf, "fetch_pdf_bytes", lambda *a: b"nowy")
+
+    problems, _ = _run(monkeypatch, local, _meta())
+
+    assert len(problems) == 1 and "treść pliku" in problems[0]
+
+
+def test_same_content_is_ok(monkeypatch):
+    local = {**_meta(), "pdf_sha256": hashlib.sha256(b"ten sam").hexdigest()}
+    monkeypatch.setattr(caf, "fetch_pdf_bytes", lambda *a: b"ten sam")
+
+    assert _run(monkeypatch, local, _meta()) == ([], [])

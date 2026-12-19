@@ -1960,3 +1960,21 @@ VAT -- model przyznał, że w materiałach tego nie ma (to były sondy, w który
 **Testy:** `tests/test_download_acts.py` zastąpiony nowszym z projektu następcy (kod parsera jest ten sam), bez testów na PDF-ach
 ustaw spoza kadr; test cytatów między ustawami dostosowany (9 korekt zamiast 10: KSH nie ma w tym projekcie, więc cytat zostaje
 bez zmian). Dodany `pytest.ini` (marker `slow`). Lokalnie 204 testy przechodzą; bez `data/processed/` (jak w CI) 198 + 6 pominiętych.
+
+## Krok 37 (2026-12-19): kontrola aktualności po treści pliku, poprawka nagłówków, odświeżone ustawy
+
+Przeniesione z projektu następcy (Krok 159). Kontrola porównywała tylko NAZWĘ pliku, a Sejm nanosi nowelizacje w miejscu:
+3 z 7 naszych PDF-ów różniły się od API, choć skrypt mówił "OK". Teraz przy pobraniu zapisywane jest `pdf_sha256` w
+`data/raw/*_meta.json`. Parser: niesparowany `<` nie wyłącza już wykrywania nagłówków do końca dokumentu.
+
+**Zmiany w tekstach po ponownym pobraniu:** kodeks pracy -- nowe art. 18³f, 18³g, 94³a, zmienionych 9 (m.in. mobbing w
+art. 94³); ustawa o systemie ubezpieczeń społecznych -- zmienionych 34; ustawa o rynku pracy -- art. 369-422 oznaczone w
+nowym tekście jako "(pominięte)" (przepisy zmieniające inne ustawy), więc 461 -> 407 artykułów, w pozostałych
+zmienionych 228 różnią się m.in. cyfry w przypisach i publikatorach (przejrzana próbka, nie wszystko).
+
+**Sprawdzenie:** 209 testów; bateria wyszukiwania bez zmian (26/26 w top-8, 20 na pierwszym miejscu); kontrola
+aktualności 7/7 OK. Jeden test cytatów zakładał 9 korekt ze starego PDF-a (w nowym indeksy górne są już poprawne) --
+sprawdza teraz wynik; przechodzi na starym i nowym pliku.
+
+**Ograniczenie:** wersje historyczne nie były pobierane ponownie, więc `--as-of` z datą od 2026-08-27 do wejścia w życie
+zmian w kodeksie pracy zwróci ich nowe brzmienie (tej daty wejścia w życie nie sprawdzano).

@@ -279,5 +279,6 @@
     }
   ],
   "validFrom": "2003-01-01",
-  "ELI": "DU/2002/1679"
+  "ELI": "DU/2002/1679",
+  "pdf_sha256": "31b81af1f6641f8d94195e8eb210b328cac72e456fcf76a751d7e32dbbd7b1ba"
 }
