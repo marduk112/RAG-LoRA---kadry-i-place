@@ -1978,3 +1978,10 @@ sprawdza teraz wynik; przechodzi na starym i nowym pliku.
 
 **Ograniczenie:** wersje historyczne nie były pobierane ponownie, więc `--as-of` z datą od 2026-08-27 do wejścia w życie
 zmian w kodeksie pracy zwróci ich nowe brzmienie (tej daty wejścia w życie nie sprawdzano).
+
+## Krok 38 (2026-12-19): zmiana treści pliku to tylko informacja w kontroli aktualności
+
+Decyzja użytkownika: Sejm podmienia PDF-y co kilka dni, więc błąd przy każdej podmianie dawał zbyt częste maile z
+GitHuba. `check_acts_freshness.py` zgłasza inną treść pliku jako `INFO` (kod wyjścia 0); uchylenie aktu i nowy tekst
+ujednolicony nadal psują wynik. **Skutek:** nowelizacja naniesiona pod tą samą nazwą pliku (tak było w Krokach 159 i 160)
+nie da już maila -- widać ją tylko w logu.

@@ -64,13 +64,14 @@ def test_missing_local_meta_is_a_problem(monkeypatch):
     assert problems and not infos
 
 
-def test_same_file_name_with_new_content_is_a_problem(monkeypatch):
+def test_same_file_name_with_new_content_is_only_info(monkeypatch):
     local = {**_meta(), "pdf_sha256": hashlib.sha256(b"stary").hexdigest()}
     monkeypatch.setattr(caf, "fetch_pdf_bytes", lambda *a: b"nowy")
 
-    problems, _ = _run(monkeypatch, local, _meta())
+    problems, infos = _run(monkeypatch, local, _meta())
 
-    assert len(problems) == 1 and "treść pliku" in problems[0]
+    assert problems == []
+    assert len(infos) == 1 and "treść pliku" in infos[0]
 
 
 def test_same_content_is_ok(monkeypatch):

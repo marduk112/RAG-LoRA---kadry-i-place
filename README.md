@@ -548,8 +548,9 @@ czy status się nie zmienił, czy akt nie został uchylony, czy nie
 pojawił się nowszy tekst ujednolicony niż ten, który mamy pobrany, i czy
 nie zmieniła się treść pliku pod tą samą nazwą (suma SHA-256 — Sejm
 potrafi nanieść nowelizację bez zmiany nazwy; skrypt pobiera w tym celu PDF-y).
-Nic nie modyfikuje, tylko raportuje (kod wyjścia 1, jeśli coś wymaga
-uwagi):
+Nic nie modyfikuje, tylko raportuje. Kod wyjścia 1 dają uchylenie aktu i nowy
+tekst ujednolicony; zmiana samej treści pliku to tylko wpis `INFO`, więc
+przed użyciem danych warto przejrzeć log:
 
 ```bash
 .venv/bin/python scripts/check_acts_freshness.py

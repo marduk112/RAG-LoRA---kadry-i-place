@@ -10,6 +10,7 @@ download_acts.py:
    `pdf_sha256` zapisane przy pobraniu). Sejm nanosi nowelizacje w miejscu,
    więc sama nazwa pliku tego nie pokazuje. Sam ponownie wygenerowany plik
    (inne odstępy) też to zgłosi.
+   Zmiana treści to INFORMACJA (nie psuje wyniku): Sejm podmienia pliki co kilka dni.
 
 To zautomatyzowana wersja ręcznej kontroli, która przy kroku 5
 (PROGRESS.md) wykryła, że "ustawa o promocji zatrudnienia i
@@ -49,7 +50,7 @@ def check_act(act: dict) -> tuple[list[str], list[str]]:
     """Zwraca (problemy, informacje); pusta lista problemów = wszystko w porządku.
 
     Problem (psuje wynik, kod wyjścia 1): akt uchylony/nieobowiązujący, nowszy tekst
-    ujednolicony, inna treść pliku, brak lokalnych metadanych. Informacja (NIE psuje wyniku): zmieniła się
+    ujednolicony, brak lokalnych metadanych. Informacja (NIE psuje wyniku): inna treść pliku albo zmieniła się
     tylko data `changeDate` w metadanych -- bywa tak przy poprawkach metadanych i przy
     nowelizacjach jeszcze bez tekstu ujednoliconego; sprawdź ręcznie, jeśli zależy Ci
     na najświeższym stanie."""
@@ -90,7 +91,7 @@ def check_act(act: dict) -> tuple[list[str], list[str]]:
         elif local.get("pdf_sha256"):
             digest = hashlib.sha256(fetch_pdf_bytes(act, remote_kind, remote_file)).hexdigest()
             if digest != local["pdf_sha256"]:
-                problems.append(
+                infos.append(
                     f"zmieniła się treść pliku {remote_file} -- pobierz akt ponownie "
                     "(download_acts.py) i przebuduj indeks"
                 )
